@@ -18,6 +18,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+*.md
+*.txt
 # 日志和临时文件
 *.log
 *.tmp

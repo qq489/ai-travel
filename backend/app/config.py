@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     amap_api_key: str = ""
 
     # Pexels API配置
-    pexels_api_key: str = ""
+    pexels_api_key: str = "Wst6LtDQt62e2Gt35YY1lkcJExZMoL7txqRwmtCnf8Wyr6UQykZia4LE"
 
     # LLM配置 (从环境变量读取,由HelloAgents管理)
     openai_api_key: str = ""
@@ -106,5 +106,6 @@ def print_config():
     print(f"LLM API Key: {'已配置' if llm_api_key else '未配置'}")
     print(f"LLM Base URL: {llm_base_url}")
     print(f"LLM Model: {llm_model}")
+    print(f"Pexels_api_key: {settings.pexels_api_key}")
     print(f"日志级别: {settings.log_level}")
 

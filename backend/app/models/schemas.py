@@ -1,7 +1,7 @@
 """数据模型定义"""
 
-from typing import List, Optional, Union
-from pydantic import BaseModel, Field, field_validator
+from typing import Any, List, Optional, Union
+from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import date
 
 
@@ -56,6 +56,16 @@ class Location(BaseModel):
     longitude: float = Field(..., description="经度")
     latitude: float = Field(..., description="纬度")
 
+    @model_validator(mode="before")
+    @classmethod
+    def fix_llm_typos(cls, data: Any) -> Any:
+        """修复 LLM 常见的拼写错误，如 longongitude → longitude"""
+        if isinstance(data, dict):
+            for wrong, correct in [("longongitude", "longitude"), ("latitute", "latitude")]:
+                if wrong in data and correct not in data:
+                    data[correct] = data.pop(wrong)
+        return data
+
 
 class Attraction(BaseModel):
     """景点信息"""
@@ -70,6 +80,22 @@ class Attraction(BaseModel):
     poi_id: Optional[str] = Field(default="", description="POI ID")
     image_url: Optional[str] = Field(default=None, description="图片URL")
     ticket_price: int = Field(default=0, description="门票价格(元)")
+
+    @field_validator("rating", mode="before")
+    @classmethod
+    def coerce_rating_to_float(cls, v: Any) -> Any:
+        """LLM 可能输出字符串 "4.5"，转为 float"""
+        if isinstance(v, str) and v:
+            return float(v)
+        return v
+
+    @field_validator("visit_duration", "ticket_price", mode="before")
+    @classmethod
+    def coerce_int_fields(cls, v: Any) -> Any:
+        """LLM 可能输出字符串 "120"，转为 int"""
+        if isinstance(v, str) and v:
+            return int(v)
+        return v
 
 
 class Meal(BaseModel):
@@ -92,6 +118,14 @@ class Hotel(BaseModel):
     distance: str = Field(default="", description="距离景点距离")
     type: str = Field(default="", description="酒店类型")
     estimated_cost: int = Field(default=0, description="预估费用(元/晚)")
+
+    @field_validator("rating", mode="before")
+    @classmethod
+    def coerce_rating_to_str(cls, v: Any) -> str:
+        """LLM 经常把 rating 输出为 float（如 4.3），统一转成字符串"""
+        if isinstance(v, (int, float)):
+            return str(v)
+        return str(v) if v is not None else ""
 
 
 class DayPlan(BaseModel):

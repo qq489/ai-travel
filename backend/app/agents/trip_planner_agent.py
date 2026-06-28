@@ -5,11 +5,11 @@ import json
 from typing import Dict, Any, List, Optional, TypedDict
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langchain_mcp_adapters.sessions import StdioConnection
-from langgraph.prebuilt import create_react_agent
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain.agents import create_agent
+from langchain_core.tools import StructuredTool
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from ..services.llm_service import get_llm
 from ..models.schemas import TripRequest, TripPlan, DayPlan, Attraction, Meal, WeatherInfo, Location, Hotel
 from ..config import get_settings
@@ -49,15 +49,87 @@ PLANNER_AGENT_PROMPT = """你是专业的行程规划专家。你的任务是根
 4. 考虑天气因素安排行程
 5. 提供实用的旅行建议
 
-**输出格式:**
-请返回完整的旅行计划，包含以下信息：
-- 城市名称
-- 行程天数
-- 每天的详细安排（景点、餐饮、住宿）
-- 天气信息
-- 预算估算
-- 总体建议
-"""
+**输出格式 — 必须严格按照以下 JSON 结构返回，包裹在 ```json 代码块中:**
+
+```json
+{
+  "city": "城市名称",
+  "start_date": "YYYY-MM-DD",
+  "end_date": "YYYY-MM-DD",
+  "days": [
+    {
+      "date": "YYYY-MM-DD",
+      "day_index": 0,
+      "description": "当日行程概述",
+      "transportation": "交通方式",
+      "accommodation": "住宿描述",
+      "hotel": {
+        "name": "酒店名称",
+        "address": "酒店地址",
+        "location": {"longitude": 116.4, "latitude": 39.9},
+        "price_range": "价格范围",
+        "rating": "评分",
+        "distance": "距离景点",
+        "type": "酒店类型",
+        "estimated_cost": 200
+      },
+      "attractions": [
+        {
+          "name": "景点名称",
+          "address": "地址",
+          "location": {"longitude": 116.4, "latitude": 39.9},
+          "visit_duration": 120,
+          "description": "景点描述",
+          "category": "景点类别",
+          "rating": 4.5,
+          "ticket_price": 50
+        }
+      ],
+      "meals": [
+        {
+          "type": "breakfast",
+          "name": "餐食名称",
+          "description": "描述",
+          "estimated_cost": 30
+        },
+        {
+          "type": "lunch",
+          "name": "餐食名称",
+          "description": "描述",
+          "estimated_cost": 50
+        },
+        {
+          "type": "dinner",
+          "name": "餐食名称",
+          "description": "描述",
+          "estimated_cost": 80
+        }
+      ]
+    }
+  ],
+  "weather_info": [
+    {
+      "date": "YYYY-MM-DD",
+      "day_weather": "晴",
+      "night_weather": "多云",
+      "day_temp": 28,
+      "night_temp": 18,
+      "wind_direction": "南风",
+      "wind_power": "1-3级"
+    }
+  ],
+  "overall_suggestions": "总体旅行建议",
+  "budget": {
+    "total_attractions": 300,
+    "total_hotels": 800,
+    "total_meals": 500,
+    "total_transportation": 100,
+    "total": 1700
+  }
+}
+```
+
+**重要:** 经纬度坐标必须使用搜索到的真实数据，不要编造。景点数量、餐饮、酒店要完整。"""
 
 
 # ============ LangGraph 状态定义 ============
@@ -84,8 +156,8 @@ class TripPlanningState(TypedDict):
 
 def create_attraction_node(llm, tools):
     """创建景点搜索节点"""
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """你是一个专业的景点搜索助手。搜索景点时使用 maps_text_search 工具。
+    tool_names = [t.name for t in tools]
+    system_prompt = f"""你是一个专业的景点搜索助手。搜索景点时使用 maps_text_search 工具。
 
 **重要提示:**
 1. 必须使用工具来搜索景点，不要自己编造景点信息
@@ -93,12 +165,9 @@ def create_attraction_node(llm, tools):
 3. 尽量多搜索几个景点，返回丰富的结果供用户选择
 
 你拥有以下工具:
-{tools}
-工具名称: {tool_names}"""),
-        ("placeholder", "{messages}")
-    ]).partial(tools=str([t.name for t in tools]), tool_names=", ".join([t.name for t in tools]))
+{', '.join(tool_names)}"""
 
-    agent = create_react_agent(model=llm, tools=tools, prompt=prompt)
+    agent = create_agent(model=llm, tools=tools, system_prompt=system_prompt)
 
     def node(state: TripPlanningState) -> Dict:
         keywords = state.get("preferences", ["景点"])
@@ -115,8 +184,8 @@ def create_attraction_node(llm, tools):
 
 def create_weather_node(llm, tools):
     """创建天气查询节点"""
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """你是一个专业的天气查询助手。查询天气时使用 maps_weather 工具。
+    tool_names = [t.name for t in tools]
+    system_prompt = f"""你是一个专业的天气查询助手。查询天气时使用 maps_weather 工具。
 
 **重要提示:**
 1. 必须使用工具来查询天气，不要自己编造天气信息
@@ -124,12 +193,9 @@ def create_weather_node(llm, tools):
 3. 返回完整的天气信息
 
 你拥有以下工具:
-{tools}
-工具名称: {tool_names}"""),
-        ("placeholder", "{messages}")
-    ]).partial(tools=str([t.name for t in tools]), tool_names=", ".join([t.name for t in tools]))
+{', '.join(tool_names)}"""
 
-    agent = create_react_agent(model=llm, tools=tools, prompt=prompt)
+    agent = create_agent(model=llm, tools=tools, system_prompt=system_prompt)
 
     def node(state: TripPlanningState) -> Dict:
         city = state["city"]
@@ -143,8 +209,8 @@ def create_weather_node(llm, tools):
 
 def create_hotel_node(llm, tools):
     """创建酒店推荐节点"""
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """你是一个专业的酒店推荐助手。搜索酒店时使用 maps_text_search 工具。
+    tool_names = [t.name for t in tools]
+    system_prompt = f"""你是一个专业的酒店推荐助手。搜索酒店时使用 maps_text_search 工具。
 
 **重要提示:**
 1. 必须使用工具来搜索酒店，不要自己编造酒店信息
@@ -152,12 +218,9 @@ def create_hotel_node(llm, tools):
 3. 结合用户偏好（如经济型、豪华型等）进行搜索
 
 你拥有以下工具:
-{tools}
-工具名称: {tool_names}"""),
-        ("placeholder", "{messages}")
-    ]).partial(tools=str([t.name for t in tools]), tool_names=", ".join([t.name for t in tools]))
+{', '.join(tool_names)}"""
 
-    agent = create_react_agent(model=llm, tools=tools, prompt=prompt)
+    agent = create_agent(model=llm, tools=tools, system_prompt=system_prompt)
 
     def node(state: TripPlanningState) -> Dict:
         city = state["city"]
@@ -173,10 +236,6 @@ def create_hotel_node(llm, tools):
 
 def create_planner_node(llm):
     """创建行程规划节点（无工具，纯 LLM）"""
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", PLANNER_AGENT_PROMPT),
-        MessagesPlaceholder(variable_name="messages")
-    ])
 
     def node(state: TripPlanningState) -> Dict:
         query = f"""请根据以下信息生成{state['city']}的{state['travel_days']}天旅行计划：
@@ -202,9 +261,43 @@ def create_planner_node(llm):
         if state.get("free_text_input"):
             query += f"\n**额外要求:** {state['free_text_input']}"
 
-        response = llm.invoke(query)
+        messages = [
+            SystemMessage(content=PLANNER_AGENT_PROMPT),
+            HumanMessage(content=query),
+        ]
+        response = llm.invoke(messages)
         return {"final_plan": response.content}
     return node
+
+
+# ============ 工具兼容层 ============
+
+def _make_tools_sync_compatible(tools):
+    """为纯异步 MCP 工具添加同步调用支持，适配 LangGraph 的 sync invoke"""
+    sync_tools = []
+    for t in tools:
+        if hasattr(t, "coroutine") and t.func is None:
+            def _make_pair(tool):
+                async def _acall(**kwargs):
+                    return await tool.ainvoke(kwargs)
+
+                def _scall(**kwargs):
+                    return asyncio.run(tool.ainvoke(kwargs))
+
+                return _scall, _acall
+
+            _scall, _acall = _make_pair(t)
+            sync_tool = StructuredTool(
+                name=t.name,
+                description=t.description,
+                args_schema=t.args_schema,
+                func=_scall,
+                coroutine=_acall,
+            )
+            sync_tools.append(sync_tool)
+        else:
+            sync_tools.append(t)
+    return sync_tools
 
 
 # ============ 主类 ============
@@ -248,6 +341,7 @@ class MultiAgentTripPlanner:
         print("  - 加载高德地图 MCP 工具...")
         connection = StdioConnection(**self._connection_params)
         self.tools = await load_mcp_tools(None, connection=connection)
+        self.tools = _make_tools_sync_compatible(self.tools)
 
         print(f"   工具数量: {len(self.tools)}")
         for tool in self.tools[:5]:
